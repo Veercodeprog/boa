@@ -23,6 +23,7 @@
 extern crate alloc;
 use core::fmt::Debug;
 
+use icu_experimental::dimension::provider::percent::PercentEssentialsV1;
 use icu_locale::LocaleFallbacker;
 use icu_provider::prelude::*;
 use icu_provider_adapters::{fallback::LocaleFallbackProvider, fork::MultiForkByMarkerProvider};
@@ -123,6 +124,14 @@ static PROVIDER: Lazy<LocaleFallbackProvider<MultiForkByMarkerProvider<LazyBuffe
             provider_from_icu_crate!(icu_normalizer),
             provider_from_icu_crate!(icu_plurals),
             provider_from_icu_crate!(icu_segmenter),
+            LazyBufferProvider {
+                provider: OnceCell::new(),
+                bytes: include_bytes!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/data/icu_experimental.postcard",
+                )),
+                valid_markers: &[PercentEssentialsV1::INFO],
+            },
         ]);
         let fallbacker = LocaleFallbacker::try_new_with_buffer_provider(&provider)
             .expect("The statically compiled data file should be valid.");

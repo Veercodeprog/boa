@@ -3,11 +3,16 @@ use std::cell::Cell;
 use boa_gc::{Finalize, Trace};
 use fixed_decimal::{Decimal, FloatPrecision, SignDisplay};
 use icu_decimal::{
-    DecimalFormatter, DecimalFormatterPreferences, FormattedDecimal,
+    DecimalFormatter, DecimalFormatterPreferences,
     options::{DecimalFormatterOptions, GroupingStrategy},
     preferences::NumberingSystem,
     provider::{DecimalDigitsV1, DecimalSymbolsV1},
 };
+use icu_experimental::dimension::percent::{
+    formatter::{PercentFormatter, PercentFormatterPreferences},
+    options::{Display as PercentDisplay, PercentFormatterOptions},
+};
+use writeable::Writeable;
 
 mod options;
 use icu_locale::{Locale, extensions::unicode::Value};
@@ -44,12 +49,26 @@ use crate::{js_error, value::JsVariant};
 #[cfg(test)]
 mod tests;
 
+enum NumberFormatEngine {
+    Decimal(DecimalFormatter),
+    Percent(PercentFormatter<DecimalFormatter>),
+}
+
+impl std::fmt::Debug for NumberFormatEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Decimal(fmt) => f.debug_tuple("Decimal").field(fmt).finish(),
+            Self::Percent(_) => f.write_str("Percent(...)"),
+        }
+    }
+}
+
 #[derive(Debug, Trace, Finalize, JsData)]
 // Safety: `NumberFormat` only contains non-traceable types.
 #[boa_gc(unsafe_empty_trace)]
 pub(crate) struct NumberFormat {
     locale: Locale,
-    formatter: DecimalFormatter,
+    engine: NumberFormatEngine,
     numbering_system: NumberingSystem,
     unit_options: UnitFormatOptions,
     digit_options: DigitFormatOptions,
@@ -62,19 +81,28 @@ pub(crate) struct NumberFormat {
 impl NumberFormat {
     /// [`FormatNumeric ( numberFormat, x )`][full] and [`FormatNumericToParts ( numberFormat, x )`][parts].
     ///
-    /// The returned struct implements `Writable`, allowing to either write the number as a full
-    /// string or by parts.
-    ///
     /// [full]: https://tc39.es/ecma402/#sec-formatnumber
     /// [parts]: https://tc39.es/ecma402/#sec-formatnumbertoparts
-    pub(crate) fn format<'a>(&'a self, value: &'a mut Decimal) -> FormattedDecimal<'a> {
-        // TODO: Missing support from ICU4X for Percent/Currency/Unit formatting.
-        // TODO: Missing support from ICU4X for Scientific/Engineering/Compact notation.
-
-        self.digit_options.format_fixed_decimal(value);
-        value.apply_sign_display(self.sign_display);
-
-        self.formatter.format(value)
+    pub(crate) fn format(&self, value: &mut Decimal) -> String {
+        match &self.engine {
+            NumberFormatEngine::Decimal(formatter) => {
+                self.digit_options.format_fixed_decimal(value);
+                value.apply_sign_display(self.sign_display);
+                formatter.format(value).to_string()
+            }
+            NumberFormatEngine::Percent(percent_formatter) => {
+                // ECMA-402 `FormatNumeric`: percent style scales the mathematical value by 100.
+                value.multiply_pow10(2);
+                self.digit_options.format_fixed_decimal(value);
+                value.apply_sign_display(self.sign_display);
+                let mut out = String::new();
+                percent_formatter
+                    .format(value)
+                    .write_to(&mut out)
+                    .expect("writing percent format to a string should not fail");
+                out
+            }
+        }
     }
 }
 
@@ -394,7 +422,7 @@ impl NumberFormat {
         let mut options = DecimalFormatterOptions::default();
         options.grouping_strategy = Some(use_grouping);
 
-        let (formatter, numbering_system) = {
+        let (engine, numbering_system) = {
             struct RequestInspector<'a> {
                 inner: &'a dyn DynamicDataProvider<BufferMarker>,
                 nu: Cell<Option<Box<DataMarkerAttributes>>>,
@@ -435,13 +463,31 @@ impl NumberFormat {
                 )
             })?;
 
-            (formatter, nu)
+            let engine = if unit_options.style() == Style::Percent {
+                let percent_prefs = PercentFormatterPreferences::from(&locale);
+                let percent_options = match sign_display {
+                    SignDisplay::Always => PercentFormatterOptions::from(PercentDisplay::ExplicitSign),
+                    _ => PercentFormatterOptions::default(),
+                };
+                let percent_formatter = PercentFormatter::try_new_with_decimal_formatter_unstable(
+                    context.intl_provider(),
+                    percent_prefs,
+                    formatter,
+                    percent_options,
+                )
+                .map_err(|err| JsNativeError::typ().with_message(err.to_string()))?;
+                NumberFormatEngine::Percent(percent_formatter)
+            } else {
+                NumberFormatEngine::Decimal(formatter)
+            };
+
+            (engine, nu)
         };
 
         Ok(NumberFormat {
             locale,
             numbering_system,
-            formatter,
+            engine,
             unit_options,
             digit_options,
             notation,
@@ -512,7 +558,7 @@ impl NumberFormat {
                         let mut x = to_intl_mathematical_value(value, context)?;
 
                         // 5. Return FormatNumeric(nf, x).
-                        Ok(js_string!(nf.borrow().data().format(&mut x).to_string()).into())
+                        Ok(js_string!(nf.borrow().data().format(&mut x)).into())
                     },
                     nf_clone,
                 ),

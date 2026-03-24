@@ -3,12 +3,16 @@
 use std::path::Path;
 use std::{error::Error, fs::File};
 
+use icu_experimental::dimension::provider::percent::PercentEssentialsV1;
 use icu_provider_export::blob_exporter::BlobExporter;
 use icu_provider_export::prelude::*;
 use icu_provider_source::{CoverageLevel, SourceDataProvider};
 
 /// Path to the directory where the exported data lives.
 const EXPORT_PATH: &str = "core/icu_provider/data";
+
+/// Markers exported for [`PercentEssentialsV1`] (percent number formatting).
+const ICU_EXPERIMENTAL_PERCENT_MARKERS: &[DataMarkerInfo] = &[PercentEssentialsV1::INFO];
 
 /// List of services used by `Intl` components.
 ///
@@ -24,6 +28,7 @@ const SERVICES: &[(&str, &[DataMarkerInfo])] = &[
     ("icu_normalizer", icu_normalizer::provider::MARKERS),
     ("icu_plurals", icu_plurals::provider::MARKERS),
     ("icu_segmenter", icu_segmenter::provider::MARKERS),
+    ("icu_experimental", ICU_EXPERIMENTAL_PERCENT_MARKERS),
 ];
 
 fn export_for_service(
